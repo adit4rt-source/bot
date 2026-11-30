@@ -8,15 +8,51 @@ function getConf(guildId, key, def) {
     return getSetting(guildId, key, def);
 }
 
+// Per-user mutex to prevent concurrent messages on day rollover from racing
+const _streakLocks = new Map();
+
+function getTodayDateStr(timezone) {
+    const tz = timezone || 'Asia/Jakarta';
+    try {
+        return new Date().toLocaleDateString('sv-SE', { timeZone: tz });
+    } catch (_) {
+        return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Jakarta' });
+    }
+}
+
+function getCurrentHourStr(timezone) {
+    const tz = timezone || 'Asia/Jakarta';
+    try {
+        return new Date().toLocaleTimeString('en-GB', { timeZone: tz, hour: '2-digit', hour12: false });
+    } catch (_) {
+        return new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Jakarta', hour: '2-digit', hour12: false });
+    }
+}
+
+function parseYmdUtc(ymd) {
+    if (typeof ymd !== 'string') return null;
+    const m = ymd.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return null;
+    const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return Number.isFinite(t) ? t : null;
+}
+
+function escapeRegExp(str) {
+    return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function formatDisplayName(rawName, streakCount = 0, level = 0, options = {}) {
     const minStreak = options.minStreak !== undefined ? options.minStreak : 1;
     const minLevel = options.minLevel !== undefined ? options.minLevel : 1;
     const streakEmoji = options.streakEmoji || '🔥';
+    const baseEmojis = ['✨', '🔥', '⚡', '👑', '💠', '💎', '🌌', '❤️', '💖', '💕', '💘', '💓', '💗', '⭐'];
+    if (streakEmoji && !baseEmojis.includes(streakEmoji)) baseEmojis.push(streakEmoji);
+    const emojiAlt = baseEmojis.map(escapeRegExp).join('|');
 
     let clean = (rawName || '')
         .replace(/\s*-\s*⭐\s*\d+.*$/i, '')
-        .replace(/\s*[✨🔥⚡👑💠💎🌌❤️💖💕💘💓💗⭐].*$/, '')
-        .replace(/\s*\d+$/, '')
+        .replace(new RegExp(`\\s+(?:${emojiAlt})\\s*\\d+.*$`, 'u'), '')
+        .replace(new RegExp(`\\s+(?:${emojiAlt})+$`, 'u'), '')
         .trim();
     if (!clean) clean = (rawName || 'Member').slice(0, 10).trim();
 
@@ -63,9 +99,12 @@ async function syncMemberNickname(member, streakCount = null, level = null) {
     return false;
 }
 
-async function checkAndUpdateStreak(message) {
-    const member = message.member;
-    if (!member || member.user.bot) return false;
+async function _runCheckAndUpdateStreak(message) {
+    let member = message.member;
+    if (!member && message.guild && message.author && !message.author.bot) {
+        member = await message.guild.members.fetch(message.author.id).catch(() => null);
+    }
+    if (!member || member.user?.bot) return false;
     const guildId = member.guild.id;
 
     const streakEnabled = getSetting(guildId, 'streak_enabled', '1');
@@ -73,49 +112,69 @@ async function checkAndUpdateStreak(message) {
 
     const streakTimezone = getSetting(guildId, 'streak_timezone', 'Asia/Jakarta');
     const userId = member.id;
-    const today = new Date().toLocaleDateString('sv-SE', { timeZone: streakTimezone });
+    const today = getTodayDateStr(streakTimezone);
 
     let streakData = db.prepare('SELECT * FROM streaks WHERE guildId = ? AND userId = ?').get(guildId, userId);
     let streakActivatedToday = false;
 
     if (!streakData) {
-        db.prepare('INSERT INTO streaks (guildId, userId, count, last_date) VALUES (?, ?, 1, ?)').run(guildId, userId, today);
-        streakData = { count: 1, last_date: today };
+        db.prepare('INSERT OR IGNORE INTO streaks (guildId, userId, count, last_date) VALUES (?, ?, 1, ?)').run(guildId, userId, today);
+        streakData = db.prepare('SELECT * FROM streaks WHERE guildId = ? AND userId = ?').get(guildId, userId) || { count: 1, last_date: today };
+        streakActivatedToday = true;
+    } else if ((Number(streakData.count) || 0) < 1) {
+        streakData.count = 1;
+        db.prepare('UPDATE streaks SET count = 1, last_date = ? WHERE guildId = ? AND userId = ?').run(today, guildId, userId);
+        streakData.last_date = today;
         streakActivatedToday = true;
     }
 
     if (!streakActivatedToday && streakData.last_date !== today) {
-        const diffDays = Math.floor((new Date(today) - new Date(streakData.last_date)) / 86400000);
+        const todayMs = parseYmdUtc(today);
+        const lastMs = parseYmdUtc(streakData.last_date);
+        const diffDays = (todayMs !== null && lastMs !== null) ? Math.floor((todayMs - lastMs) / 86400000) : 1;
+
+        // If DB last_date is somehow in the future (clock skew), do not overwrite or falsely claim activation
+        if (diffDays < 0) {
+            return false;
+        }
+
         const streakFreeze = getSetting(guildId, 'streak_freeze', '1');
-        const isFrozen = streakFreeze !== '0' && streakFreeze !== 'false';
+        const serverFreezeOn = streakFreeze !== '0' && streakFreeze !== 'false';
+        const itemFreezeUntil = Number(getUserStat(guildId, userId, 'streak_freeze_until') || 0);
+        const isFrozen = serverFreezeOn || Date.now() < itemFreezeUntil;
 
         if (isFrozen) {
-            if (diffDays >= 1) {
-                streakData.count = (streakData.count || 0) + 1;
-            } else if (!streakData.count) {
-                streakData.count = 1;
-            }
+            streakData.count = (Number(streakData.count) || 0) + 1;
         } else {
             if (diffDays >= 1 && diffDays <= 3) {
-                streakData.count += 1;
+                streakData.count = (Number(streakData.count) || 0) + 1;
             } else {
-                // Veteran emergency freeze: streak 100+ gets 1 grace, streak 200+ gets 2 grace per month
-                const currentMonth = today.slice(0, 7);
-                const freezeKey = `streak_emergency_freeze_${currentMonth}`;
-                const freezesUsed = getUserStat(guildId, userId, freezeKey) || 0;
-                const maxFreezes = streakData.count >= 200 ? 2 : (streakData.count >= 100 ? 1 : 0);
-
-                if (maxFreezes > 0 && freezesUsed < maxFreezes) {
-                    streakData.count = (streakData.count || 0) + 1;
-                    setUserStat(guildId, userId, freezeKey, freezesUsed + 1);
+                const shieldActive = Number(getUserStat(guildId, userId, 'streak_shield_active') || 0);
+                if (shieldActive > 0) {
+                    streakData.count = (Number(streakData.count) || 0) + 1;
+                    incrementUserStat(guildId, userId, 'streak_shield_active', -1);
                     try {
-                        message.author.send(`🛡️ **Veteran Emergency Shield Aktif!** Streak hari ke-**${streakData.count}** kamu berhasil diselamatkan dari reset (${freezesUsed + 1}/${maxFreezes} kuota bulan ${currentMonth})!`).catch(() => {});
+                        message.author.send(`🛡️ **Streak Shield Aktif!** Streak hari ke-**${streakData.count}** kamu berhasil diselamatkan dari reset!`).catch(() => {});
                     } catch (_) {}
                 } else {
-                    if (streakData.count > 1) {
-                        db.prepare('INSERT OR REPLACE INTO streak_history (guildId, userId, lost_count) VALUES (?, ?, ?)').run(guildId, userId, streakData.count);
+                    // Veteran emergency freeze: streak 100+ gets 1 grace, streak 200+ gets 2 grace per month
+                    const currentMonth = today.slice(0, 7);
+                    const freezeKey = `streak_emergency_freeze_${currentMonth}`;
+                    const freezesUsed = getUserStat(guildId, userId, freezeKey) || 0;
+                    const maxFreezes = streakData.count >= 200 ? 2 : (streakData.count >= 100 ? 1 : 0);
+
+                    if (maxFreezes > 0 && freezesUsed < maxFreezes) {
+                        streakData.count = (Number(streakData.count) || 0) + 1;
+                        setUserStat(guildId, userId, freezeKey, freezesUsed + 1);
+                        try {
+                            message.author.send(`🛡️ **Veteran Emergency Shield Aktif!** Streak hari ke-**${streakData.count}** kamu berhasil diselamatkan dari reset (${freezesUsed + 1}/${maxFreezes} kuota bulan ${currentMonth})!`).catch(() => {});
+                        } catch (_) {}
+                    } else {
+                        if (streakData.count > 1) {
+                            db.prepare('INSERT OR REPLACE INTO streak_history (guildId, userId, lost_count) VALUES (?, ?, ?)').run(guildId, userId, streakData.count);
+                        }
+                        streakData.count = 1;
                     }
-                    streakData.count = 1;
                 }
             }
         }
@@ -130,15 +189,19 @@ async function checkAndUpdateStreak(message) {
     } catch (_) {}
 
     // Auto-sync prestige streak role on ANY message if member is missing their tier role, or on daily activation
-    const highestTier = getStreakTier(streakData.count);
-    const tierRoleName = highestTier ? highestTier.name : null;
-    const hasTierRole = tierRoleName && member.roles?.cache ? member.roles.cache.some(r => r.name === tierRoleName) : false;
-    if (tierRoleName && (!hasTierRole || streakActivatedToday)) {
-        await syncMemberStreakRole(member, streakData.count).catch(() => null);
-    }
+    try {
+        const highestTier = getStreakTier(streakData.count);
+        const tierRoleName = highestTier ? highestTier.name : null;
+        const hasTierRole = tierRoleName && member.roles?.cache ? member.roles.cache.some(r => r.name === tierRoleName) : false;
+        if (tierRoleName && (!hasTierRole || streakActivatedToday)) {
+            await syncMemberStreakRole(member, streakData.count).catch(() => null);
+        }
+    } catch (_) {}
 
     if (streakActivatedToday) {
-        await checkAchievements(member.guild, userId, { type: 'streak' });
+        try {
+            await checkAchievements(member.guild, userId, { type: 'streak' });
+        } catch (_) {}
 
         // Milestone announcement & tier rewards
         const tierHit = STREAK_TIERS.find(t => t.days === streakData.count);
@@ -176,7 +239,26 @@ async function checkAndUpdateStreak(message) {
     return streakActivatedToday;
 }
 
-async function addXpAndMoney(member, type, multiplier = 1) {
+async function checkAndUpdateStreak(message) {
+    const guildId = message?.guild?.id;
+    const userId = message?.member?.id || message?.author?.id;
+    if (!guildId || !userId || message?.author?.bot) return false;
+
+    const lockKey = `${guildId}_${userId}`;
+    const prev = _streakLocks.get(lockKey) || Promise.resolve();
+    const next = prev.then(() => _runCheckAndUpdateStreak(message)).catch(() => false);
+    _streakLocks.set(lockKey, next);
+    try {
+        return await next;
+    } finally {
+        if (_streakLocks.get(lockKey) === next) {
+            _streakLocks.delete(lockKey);
+        }
+    }
+}
+
+async function addXpAndMoney(member, type, multiplier = 1, opts = {}) {
+    if (!member || !member.guild) return;
     const guildId = member.guild.id;
 
     const levelingEnabled = getSetting(guildId, 'leveling_enabled', '1');
@@ -186,11 +268,13 @@ async function addXpAndMoney(member, type, multiplier = 1) {
     const sourceEnabled = getSetting(guildId, sourceKey, '1');
     if (sourceEnabled === '0') return;
 
-    if (type === 'message' || type === 'msg') {
+    const isChatMsg = type === 'message' || type === 'msg' || type === 'chat';
+    if (isChatMsg) {
         const noXpChannels = getSetting(guildId, 'no_xp_channels', '[]');
         try {
             const channels = noXpChannels.startsWith('[') ? JSON.parse(noXpChannels) : noXpChannels.split(',').filter(Boolean);
-            if (channels.includes(member.voice?.channelId || '') || channels.includes(member.lastMessage?.channelId || '')) return;
+            const chId = opts.channelId || member.lastMessage?.channelId || '';
+            if ((chId && channels.includes(chId)) || (member.voice?.channelId && channels.includes(member.voice.channelId))) return;
         } catch (_) {}
     }
 
@@ -225,9 +309,10 @@ async function addXpAndMoney(member, type, multiplier = 1) {
 
     // Anti-Bot Fatigue Chat (Jam 1–2 = 100%, Jam 3–4 = 50%, Jam 5+ = 0%)
     let fatigueMult = 1;
-    if (type === 'message' || type === 'msg') {
-        const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Jakarta' });
-        const currentHour = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Jakarta', hour: '2-digit', hour12: false });
+    if (isChatMsg) {
+        const streakTimezone = getSetting(guildId, 'streak_timezone', 'Asia/Jakarta');
+        const today = getTodayDateStr(streakTimezone);
+        const currentHour = getCurrentHourStr(streakTimezone);
         const fatigueKey = `chat_active_hours_${today}`;
         const activeHoursRaw = getUserStat(guildId, member.id, fatigueKey) || '';
         const activeHours = activeHoursRaw ? String(activeHoursRaw).split(',').filter(Boolean) : [];

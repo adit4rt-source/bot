@@ -185,7 +185,7 @@ async function handleEconomyButton(interaction) {
         const embed = new EmbedBuilder()
             .setTitle(ui.title('🛒', 'Shop'))
             .setColor(ui.COLORS.success)
-            .setDescription('Buka toko lengkap dengan ketik `/shop` di chat. Yang bisa dibeli:\n\n> 🎨 **Role Shop** — role keren buat dipajang\n> 📦 **Item Virtual** — berbagai item berguna\n> 🎨 **Custom Role** — bikin role sendiri (nama & warna bebas!)\n> 🎣 **Fishing Shop** — joran & umpan buat mancing')
+            .setDescription('Buka toko lengkap dengan ketik `/shop` di chat. Yang bisa dibeli:\n\n> 🛡️ **Proteksi & Kosmetik** — Streak Shield, Custom Title & Banner\n> 💬 **Fitur Sosial** — Color Role, Menfess Token, Server Megaphone\n> ⚡ **Booster & Hiburan** — XP Booster, Money Magnet, Lucky Charm, Mystery Box')
             .setFooter({ text: ui.footer('Semua pembelian langsung masuk ke inventory kamu') });
         const row = ui.backRow(`ecopnl_back_${userId}`);
         return interaction.update({ embeds: [embed], components: [row] });

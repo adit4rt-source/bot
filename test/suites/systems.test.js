@@ -1583,4 +1583,68 @@ module.exports = function register() {
       if (item.price !== price) throw new Error(`bad price for ${id}: expected ${price}, got ${item.price}`);
     }
   });
+
+  test('streak: checkAndUpdateStreak handles null member, invalid timezone, concurrent msgs, and shop shield', async () => {
+    const { checkAndUpdateStreak, formatDisplayName } = botRequire('systems/activity.js');
+    const gid = 'G_STREAK_FIX';
+    const uid = 'u_streak_fix_1';
+    db.getOrCreateUser(gid, uid);
+
+    // Preserve digits & starting emoji in base username
+    if (formatDisplayName('Alex123', 10, 5) !== 'Alex123 🔥10 - ⭐5') {
+      throw new Error('digits in username stripped unexpectedly');
+    }
+    if (formatDisplayName('🔥 Rzkii 🔥224 - ⭐50', 225, 50) !== '🔥 Rzkii 🔥225 - ⭐50') {
+      throw new Error('starting emoji corrupted');
+    }
+
+    // Simulate invalid timezone set by admin
+    db.setSetting(gid, 'streak_timezone', 'WIB');
+
+    const mockMember = {
+      id: uid,
+      user: { id: uid, bot: false },
+      guild: { id: gid, channels: { cache: new Map() }, members: { me: null } },
+      displayName: 'TestUser',
+      manageable: false,
+      roles: { cache: new Map() },
+    };
+
+    const msgWithNullMember = {
+      author: { id: uid, bot: false, send: async () => {} },
+      member: null,
+      guild: {
+        id: gid,
+        channels: { cache: new Map() },
+        members: { fetch: async (id) => (id === uid ? mockMember : null) },
+      },
+    };
+
+    // Yesterday's date in Asia/Jakarta
+    const now = new Date();
+    const today = now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Jakarta' });
+    const yesterday = new Date(Date.now() - 86400000).toLocaleDateString('sv-SE', { timeZone: 'Asia/Jakarta' });
+    db.db.prepare('INSERT OR REPLACE INTO streaks (guildId, userId, count, last_date) VALUES (?, ?, ?, ?)').run(gid, uid, 10, yesterday);
+
+    // Fire two concurrent messages on rollover day -> must increment by exactly 1 (to 11), not 2
+    const [r1, r2] = await Promise.all([
+      checkAndUpdateStreak(msgWithNullMember),
+      checkAndUpdateStreak(msgWithNullMember),
+    ]);
+    if (r1 !== true || r2 !== false) throw new Error(`expected (true, false), got (${r1}, ${r2})`);
+    const row1 = db.db.prepare('SELECT count, last_date FROM streaks WHERE guildId = ? AND userId = ?').get(gid, uid);
+    if (row1.count !== 11 || row1.last_date !== today) throw new Error(`expected count 11 today, got ${JSON.stringify(row1)}`);
+
+    // Simulate missed 5 days with freeze=0 and streak_shield_active=1
+    db.setSetting(gid, 'streak_freeze', '0');
+    db.setUserStat(gid, uid, 'streak_shield_active', 1);
+    const fiveDaysAgo = new Date(Date.now() - 5 * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Asia/Jakarta' });
+    db.db.prepare('UPDATE streaks SET last_date = ? WHERE guildId = ? AND userId = ?').run(fiveDaysAgo, gid, uid);
+
+    const r3 = await checkAndUpdateStreak(msgWithNullMember);
+    if (r3 !== true) throw new Error('expected shield to activate streak');
+    const row2 = db.db.prepare('SELECT count FROM streaks WHERE guildId = ? AND userId = ?').get(gid, uid);
+    if (row2.count !== 12) throw new Error(`expected shield to save and increment to 12, got ${row2.count}`);
+    if (db.getUserStat(gid, uid, 'streak_shield_active') !== 0) throw new Error('expected shield to be consumed');
+  });
 };

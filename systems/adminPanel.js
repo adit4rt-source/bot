@@ -1064,7 +1064,7 @@ async function handleAdminModal(interaction) {
             return interaction.reply({ content: `\u2705 Streak <@${targetId}> diset ke **${amount}** hari.`, allowedMentions: { users: [] } });
         }
         if (act === 'reset') {
-            db.prepare('UPDATE streaks SET count = 0 WHERE guildId = ? AND userId = ?').run(guildId, targetId);
+            db.prepare("UPDATE streaks SET count = 0, last_date = '' WHERE guildId = ? AND userId = ?").run(guildId, targetId);
             return interaction.reply({ content: `\ud83d\uddd1\ufe0f Streak <@${targetId}> direset ke **0**.`, allowedMentions: { users: [] } });
         }
         if (act === 'restore') {
@@ -1144,24 +1144,16 @@ async function handleAdminModal(interaction) {
         const autoNick = (interaction.fields.getTextInputValue('auto_nick') || '').trim();
         if (autoNick === '0' || autoNick === '1') { db.prepare('INSERT OR REPLACE INTO server_settings (guildId, key, value) VALUES (?, ?, ?)').run(guildId, 'streak_auto_nickname', autoNick); updated.push(`Auto Nickname: ${autoNick === '1' ? 'ON' : 'OFF'}`); }
         const tz = (interaction.fields.getTextInputValue('timezone') || '').trim();
-        if (tz) { db.prepare('INSERT OR REPLACE INTO server_settings (guildId, key, value) VALUES (?, ?, ?)').run(guildId, 'streak_timezone', tz); updated.push(`Timezone: ${tz}`); }
-        if (interaction.message) {
-            await interaction.message.edit(buildSettingSubPanel(guildId)).catch(() => {});
+        if (tz) {
+            let tzValid = false;
+            try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); tzValid = true; } catch (_) {}
+            if (tzValid) {
+                db.prepare('INSERT OR REPLACE INTO server_settings (guildId, key, value) VALUES (?, ?, ?)').run(guildId, 'streak_timezone', tz);
+                updated.push(`Timezone: ${tz}`);
+            } else {
+                updated.push(`⚠️ Timezone \`${tz}\` tidak valid (gunakan IANA seperti \`Asia/Jakarta\`), diabaikan.`);
+            }
         }
-        return interaction.reply({ content: updated.length > 0 ? `✅ Streak config updated:\n> ${updated.join('\n> ')}` : '⚠️ Tidak ada perubahan.', ephemeral: true });
-    }
-
-    // === SETTING: Love Config ===
-    if (customId === 'admpnl_modal_streak_cfg') {
-        const updated = [];
-        const emoji = (interaction.fields.getTextInputValue('emoji') || '').trim();
-        if (emoji) { db.prepare('INSERT OR REPLACE INTO server_settings (guildId, key, value) VALUES (?, ?, ?)').run(guildId, 'streak_emoji', emoji); updated.push(`Emoji: ${emoji}`); }
-        const minDays = (interaction.fields.getTextInputValue('min_days') || '').trim();
-        if (minDays && !isNaN(parseInt(minDays))) { db.prepare('INSERT OR REPLACE INTO server_settings (guildId, key, value) VALUES (?, ?, ?)').run(guildId, 'streak_min_days', minDays); updated.push(`Min Days: ${minDays}`); }
-        const autoNick = (interaction.fields.getTextInputValue('auto_nick') || '').trim();
-        if (autoNick === '0' || autoNick === '1') { db.prepare('INSERT OR REPLACE INTO server_settings (guildId, key, value) VALUES (?, ?, ?)').run(guildId, 'streak_auto_nickname', autoNick); updated.push(`Auto Nickname: ${autoNick === '1' ? 'ON' : 'OFF'}`); }
-        const tz = (interaction.fields.getTextInputValue('timezone') || '').trim();
-        if (tz) { db.prepare('INSERT OR REPLACE INTO server_settings (guildId, key, value) VALUES (?, ?, ?)').run(guildId, 'streak_timezone', tz); updated.push(`Timezone: ${tz}`); }
         if (interaction.message) {
             await interaction.message.edit(buildSettingSubPanel(guildId)).catch(() => {});
         }

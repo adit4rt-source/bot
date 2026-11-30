@@ -699,7 +699,7 @@ app.get('/api/streak/settings/:guildId', (req, res) => {
             const row = db.prepare('SELECT value FROM server_settings WHERE guildId = ? AND key = ?').get(guildId, key);
             settings[key] = row ? row.value : null;
         }
-        const defaults = { streak_enabled: '1', streak_emoji: '🔥', streak_min_days: '3', streak_monthly_restore: '5', streak_timezone: 'Asia/Jakarta', streak_auto_nickname: '0', streak_reward_7: '1000', streak_reward_14: '2500', streak_reward_30: '5000', streak_reward_60: '10000', streak_reward_100: '25000', streak_role_7: '', streak_role_14: '', streak_role_30: '', streak_role_60: '', streak_role_100: '', streak_announce_channel: '', streak_announce_message: '{user.mention} mencapai streak **{streak}** hari! 🔥' };
+        const defaults = { streak_enabled: '1', streak_emoji: '🔥', streak_min_days: '3', streak_monthly_restore: '5', streak_timezone: 'Asia/Jakarta', streak_auto_nickname: '1', streak_reward_7: '1000', streak_reward_14: '2500', streak_reward_30: '5000', streak_reward_60: '10000', streak_reward_100: '25000', streak_role_7: '', streak_role_14: '', streak_role_30: '', streak_role_60: '', streak_role_100: '', streak_announce_channel: '', streak_announce_message: '{user.mention} mencapai streak **{streak}** hari! 🔥' };
         const merged = {};
         for (const key of keys) merged[key] = settings[key] !== null ? settings[key] : defaults[key];
         res.json({ settings: merged });

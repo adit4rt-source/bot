@@ -85,6 +85,10 @@ module.exports = async function handleMessageCreate(message) {
         return;
     }
 
+    // Streak runs on every non-bot guild message (including quiz/mini-event answers)
+    const streakActivated = await checkAndUpdateStreak(message);
+    if (streakActivated) message.reply({ content: `🔥 **Berhasil!** Kamu telah mengaktifkan streak api hari ini!` }).then(msg => { setTimeout(() => msg.delete().catch(() => {}), 5000); }).catch(() => {});
+
     // === QUIZ ANSWER CHECK ===
     // Check if message is an answer to an active /games quiz in this channel.
     const { checkQuizAnswer } = require('../systems/quiz');
@@ -174,10 +178,6 @@ module.exports = async function handleMessageCreate(message) {
         await handleAfkMessage(message);
     } catch (_) {}
 
-    // Streak
-    const streakActivated = await checkAndUpdateStreak(message);
-    if (streakActivated) message.reply({ content: `🔥 **Berhasil!** Kamu telah mengaktifkan streak api hari ini!` }).then(msg => { setTimeout(() => msg.delete().catch(() => {}), 5000); }).catch(() => {});
-
     // Chat rewards — skipped entirely for spam messages
     if (!spam) {
         incrementUserStat(guildId, message.author.id, 'total_chats');
@@ -186,7 +186,10 @@ module.exports = async function handleMessageCreate(message) {
         // Chat XP/Money cooldown
         const cdKey = `${guildId}_${message.author.id}`;
         if (!state.chatCooldowns.has(cdKey)) {
-            await addXpAndMoney(message.member, 'chat');
+            const member = message.member || await message.guild.members.fetch(message.author.id).catch(() => null);
+            if (member) {
+                await addXpAndMoney(member, 'chat', 1, { channelId: message.channel.id });
+            }
             state.chatCooldowns.add(cdKey);
             setTimeout(() => state.chatCooldowns.delete(cdKey), getConf(guildId, 'chat_cooldown', 60) * 1000);
         }

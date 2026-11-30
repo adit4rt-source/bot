@@ -722,9 +722,6 @@ async function routeInteraction(interaction) {
         if (isGiveawayChannelSelect(interaction.customId)) {
             return handleGiveawayChannelSelect(interaction);
         }
-        if (isAiBotChannelSelect(interaction.customId)) {
-            return handleAiBotChannelSelect(interaction);
-        }
         if (isWelcomerChannelSelect(interaction.customId)) {
             return handleWelcomerChannelSelect(interaction);
         }
