@@ -1,6 +1,5 @@
 // events/voiceStateUpdate.js
-const { db, getConf, getSetting } = require('../database');
-const { incrementUserStat } = require('../database');
+const { db, getConf, getSetting, getUserStat, incrementUserStat } = require('../database');
 const { checkAchievements } = require('../systems/achievements');
 const { addXpAndMoney } = require('../systems/activity');
 const state = require('../state');
