@@ -212,5 +212,116 @@ module.exports = function register() {
       throw new Error('daily reminder should be disabled and not sent');
     }
   });
+
+  // ============ CONTEXTUAL AUTO-RESPONSE ============
+  test('autoResponse: dataset has 1000 general + 150 streak unique responses with {user}', () => {
+    const arData = botRequire('data/autoResponses.js');
+    if (arData.AUTO_RESPONSES.length !== 1000) throw new Error('expected 1000 general responses');
+    if (arData.STREAK_AUTO_RESPONSES.length !== 150) throw new Error('expected 150 streak responses');
+    if (new Set(arData.ALL_AUTO_RESPONSES).size !== 1150) throw new Error('expected 1150 unique responses');
+    const missing = arData.ALL_AUTO_RESPONSES.filter(s => !s.includes('{user}'));
+    if (missing.length !== 0) throw new Error('all responses must contain {user}');
+  });
+
+  test('autoResponse: contextual detection handles streak, keywords, day/night, and ignores commands', () => {
+    const ar = botRequire('systems/autoResponse.js');
+    for (const msg of ['api', 'pi kuh', 'nyalain api', '🔥', 'streak']) {
+      const r = ar.detectAutoResponseCategory(msg, { hourWib: 13 });
+      if (r.category !== 'streak' || !r.isStreak) throw new Error(`expected streak for "${msg}", got ${r.category}`);
+    }
+    const kompor = ar.detectAutoResponseCategory('api kompor rumah mati', { hourWib: 13 });
+    if (kompor.category === 'streak') throw new Error('unrelated "api kompor" should not trigger streak pool');
+
+    if (ar.detectAutoResponseCategory('ayo mabar rank ml', { hourWib: 14 }).category !== 'mabar') {
+      throw new Error('expected mabar category');
+    }
+    if (ar.detectAutoResponseCategory('laper banget pengen seblak', { hourWib: 14 }).category !== 'makan') {
+      throw new Error('expected makan category');
+    }
+    const dayCats = ar.detectAutoResponseCategory('halo warga apa kabar hari ini', { hourWib: 14 }).category;
+    if (!Array.isArray(dayCats) || dayCats.includes('begadang')) {
+      throw new Error('daytime general pool must exclude begadang');
+    }
+    const nightCats = ar.detectAutoResponseCategory('halo warga apa kabar malam ini', { hourWib: 1 }).category;
+    if (!Array.isArray(nightCats) || !nightCats.includes('begadang')) {
+      throw new Error('nighttime general pool should include begadang');
+    }
+    if (ar.detectAutoResponseCategory('/profile', { hourWib: 14 }).category !== null) {
+      throw new Error('slash-like commands should be ignored');
+    }
+  });
+
+  test('autoResponse: enforces quiet-server message gap, daily cap, and 48h user cooldown', async () => {
+    const ar = botRequire('systems/autoResponse.js');
+    const state = botRequire('state.js');
+    const G = 'engG_autoResp', U1 = '920000000000000001', U2 = '920000000000000002';
+    state.autoResponseState.delete(G);
+    D.setSetting(G, 'auto_response_daily_state', '');
+    D.setSetting(G, 'auto_response_min_msgs', '10');
+    D.setSetting(G, 'auto_response_daily_cap', '1');
+
+    const sentPayloads = [];
+    const mkMsg = (userId, content) => ({
+      author: { id: userId, bot: false },
+      guild: { id: G },
+      channel: { id: 'chan_ar', send: async (p) => { sentPayloads.push(p); } },
+      content,
+    });
+
+    const day1 = Date.UTC(2026, 11, 2, 7, 0, 0); // 14:00 WIB
+    // First 9 messages (with randomFn=0 -> targetMsgs=10) must NOT trigger
+    for (let i = 0; i < 9; i++) {
+      const res = await ar.maybeTriggerAutoResponse(mkMsg(U1, 'halo semua'), {
+        nowFn: () => day1 + i * 3600000,
+        randomFn: () => 0,
+        delayMs: 0,
+      });
+      if (res.sent || res.reason !== 'min_msgs_not_met') {
+        throw new Error(`msg ${i + 1} should be blocked by min_msgs_not_met, got ${res.reason}`);
+      }
+    }
+
+    // 10th message is "api" -> triggers streak response mentioning U1
+    const hit = await ar.maybeTriggerAutoResponse(mkMsg(U1, 'api'), {
+      nowFn: () => day1 + 10 * 60000,
+      randomFn: () => 0,
+      delayMs: 0,
+    });
+    if (!hit.sent || hit.category !== 'streak' || !hit.text.includes(`<@${U1}>`)) {
+      throw new Error(`expected streak trigger mentioning U1, got ${JSON.stringify(hit)}`);
+    }
+    if (sentPayloads.length !== 1) throw new Error('expected 1 sent payload');
+
+    // Simulate 10 more messages 5 hours later on the same day -> blocked by daily_cap_reached
+    for (let i = 0; i < 10; i++) {
+      const res = await ar.maybeTriggerAutoResponse(mkMsg(U2, 'pi kuh'), {
+        nowFn: () => day1 + 5 * 3600000 + i * 60000,
+        randomFn: () => 0,
+        delayMs: 0,
+      });
+      if (res.sent) throw new Error('must not exceed daily cap of 1 per day');
+    }
+
+    // Next day (+24h): U1 still blocked by 48h user cooldown
+    const day2 = day1 + 24 * 3600000;
+    const blockedUser = await ar.maybeTriggerAutoResponse(mkMsg(U1, 'api'), {
+      nowFn: () => day2,
+      randomFn: () => 0,
+      delayMs: 0,
+    });
+    if (blockedUser.sent || blockedUser.reason !== 'user_cooldown') {
+      throw new Error(`expected user_cooldown for U1 on day2, got ${blockedUser.reason}`);
+    }
+
+    // Next day (+24h): U2 is NOT on cooldown and passes
+    const okU2 = await ar.maybeTriggerAutoResponse(mkMsg(U2, 'api'), {
+      nowFn: () => day2 + 60000,
+      randomFn: () => 0,
+      delayMs: 0,
+    });
+    if (!okU2.sent || !okU2.text.includes(`<@${U2}>`)) {
+      throw new Error(`expected U2 to trigger on day2, got ${JSON.stringify(okU2)}`);
+    }
+  });
 };
 

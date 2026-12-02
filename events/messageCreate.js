@@ -193,6 +193,12 @@ module.exports = async function handleMessageCreate(message) {
             state.chatCooldowns.add(cdKey);
             setTimeout(() => state.chatCooldowns.delete(cdKey), getConf(guildId, 'chat_cooldown', 60) * 1000);
         }
+
+        // Contextual low-frequency auto-response (rate-limited for quiet servers)
+        try {
+            const { maybeTriggerAutoResponse } = require('../systems/autoResponse');
+            await maybeTriggerAutoResponse(message, { streakActivated });
+        } catch (_) {}
     }
 };
 

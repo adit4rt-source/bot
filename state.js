@@ -21,6 +21,8 @@ const pendingAuctionSell = new Map(); // `${guildId}_${userId}` => { type, id }
 // Daily reminder tracking: tracks users who have received a daily reminder today.
 // Keyed by `${userId}_${today}`.
 const dailyRemindedUsers = new Set();
+// Auto-response state per guild (counters, cooldown timestamps, recent history).
+const autoResponseState = new Map();
 
-module.exports = { fishCooldowns, chatCooldowns, reactionCooldowns, voiceSessions, activeCoinflips, slashCooldowns, activeMiniEvents, guildMessageCounters, activeFishEvents, guildFishEventCounters, activeBossParties, pendingMarketSell, pendingTradeGive, lastChatMessages, pendingAuctionSell, dailyRemindedUsers };
+module.exports = { fishCooldowns, chatCooldowns, reactionCooldowns, voiceSessions, activeCoinflips, slashCooldowns, activeMiniEvents, guildMessageCounters, activeFishEvents, guildFishEventCounters, activeBossParties, pendingMarketSell, pendingTradeGive, lastChatMessages, pendingAuctionSell, dailyRemindedUsers, autoResponseState };
 
